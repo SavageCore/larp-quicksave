@@ -1,32 +1,32 @@
-// Quicksave for VISE - F5 quick save and F6 quick load, no pause menu.
+// Quicksave - standalone native mod: F5 quick save, F6 quick load.
+//
+// Loaded from the runner's mods folder as an ordinary DLL. A worker finds the
+// title image, checks the build signature and installs the tick hooks.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Derived from GPL-3.0-or-later larp-family reverse-engineering and probe
-// work. F5 steers the title's own save (native request, else the autosave
-// dirty flag); F6 replays the pause-menu load action for the current slot.
+// work. F5 steers the title's own save (autosave dirty flag); F6 replays the
+// pause-menu load action for the current slot.
 // Keep every user-visible change in the README next to these files.
 
 #include "Common.hpp"
+#include "Hook.hpp"
 
+#include <atomic>
+#include <cstdio>
 #include <cstring>
 
 namespace quicksave {
-
 namespace {
 
-// Plugin version: overridden by the release workflow from the git tag
-// (QUICKSAVE_VERSION); falls back to a dev version for local builds.
-#ifndef QUICKSAVE_VERSION
-#define QUICKSAVE_VERSION "0.1.0-dev"
-#endif
-
-vise_handle_t g_tick{};
-HMODULE g_game = nullptr;
-bool g_build_ok = false;
-bool g_build_checked = false;
+std::atomic<bool> g_stop{false};
+std::atomic<bool> g_tick_running{false};
+HANDLE g_stop_event = nullptr;
+HANDLE g_worker_thread = nullptr;
+HANDLE g_instance_mutex = nullptr;
 
 constexpr DWORD kScanRetryMs = 5000; // throttle VAS scans while the game loads
-// 1.0.2.1 identity, as echoed by VISE ("matched target image").
+// 1.0.2.1 identity (COFF timestamp + image size).
 constexpr uint32_t kExeTimeDateStamp = 0x6AF783D4u;
 constexpr uint32_t kExeImageSize = 184995840u; // 0x0B06D000
 // 18-byte build signature at the autosave tick entry: push rsi; push rdi;
@@ -37,8 +37,8 @@ constexpr uint8_t kTickSig[18] = {
     0x80, 0x3D, 0x0C, 0x16, 0x03, 0x05, 0x00, 0x74, 0x58,
 };
 
-// VAS scan for the game image (last resort: hosts without target_image
-// and runs where the loader has no entry). Pass 1 matches a mapped PE by
+// VAS scan for the game image (the runner maps the title without a loader
+// entry, so GetModuleHandleW cannot find it). Pass 1 matches a mapped PE by
 // COFF timestamp + image size. Pass 2 scans executable pages for the
 // build-specific tick signature, for mappings with wiped headers.
 // Returns null when nothing matches yet (game still loading); the caller
@@ -47,6 +47,8 @@ HMODULE scan_game_image()
 {
     // Pass 1: PE header identity.
     for (const uint8_t* p = nullptr;;) {
+        if (g_stop.load(std::memory_order_relaxed))
+            return nullptr;
         MEMORY_BASIC_INFORMATION mbi{};
         if (VirtualQuery(p, &mbi, sizeof(mbi)) == 0)
             break;
@@ -74,6 +76,8 @@ HMODULE scan_game_image()
     }
     // Pass 2: build-specific tick signature in executable pages.
     for (const uint8_t* p = nullptr;;) {
+        if (g_stop.load(std::memory_order_relaxed))
+            return nullptr;
         MEMORY_BASIC_INFORMATION mbi{};
         if (VirtualQuery(p, &mbi, sizeof(mbi)) == 0)
             break;
@@ -88,6 +92,8 @@ HMODULE scan_game_image()
             readable && mbi.RegionSize >= sizeof(kTickSig)) {
             const uint64_t n = mbi.RegionSize - sizeof(kTickSig) + 1;
             for (uint64_t i = 0; i < n; ++i) {
+                if ((i & 0xFFF) == 0 && g_stop.load(std::memory_order_relaxed))
+                    return nullptr;
                 if (std::memcmp(base + i, kTickSig, sizeof(kTickSig)) != 0)
                     continue;
                 // The signature sits at base+tick RVA; reject hits that
@@ -107,31 +113,23 @@ HMODULE scan_game_image()
     return nullptr;
 }
 
-// Locate the 1.0.2.1 image. The runner maps the title without a loader
-// entry, so GetModuleHandleW can never find it there: VISE's matched
-// target image (ABI 1.2+) is authoritative. Older hosts fall back to the
-// loader, then to a throttled VAS scan. Anything reading memory in the
-// scan is SEH-guarded.
 HMODULE find_game_base()
 {
-    vise_target_image_info_v1 info{};
-    info.size = sizeof(info);
-    if (g_host.target_image(&info) == VISE_OK && info.base_address != 0)
-        return reinterpret_cast<HMODULE>(static_cast<uintptr_t>(info.base_address));
     if (HMODULE h = GetModuleHandleW(L"game_scarlett_master.exe"))
         return h;
-    static DWORD s_last_try = 0;
-    static bool s_tried = false;
-    const DWORD now = GetTickCount();
-    if (s_tried && now - s_last_try < kScanRetryMs)
-        return nullptr;
-    s_tried = true;
-    s_last_try = now;
     __try {
         return scan_game_image();
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
     }
+}
+
+bool wait_or_stop(DWORD ms)
+{
+    if (g_stop_event)
+        return WaitForSingleObject(g_stop_event, ms) == WAIT_OBJECT_0;
+    Sleep(ms);
+    return g_stop.load(std::memory_order_relaxed);
 }
 
 // Rising-edge key detection: the async latch (& 1) OR a key-down edge.
@@ -144,10 +142,11 @@ bool key_pressed(int vk, bool& was_down)
     return pressed;
 }
 
-void VISE_CALL on_tick(void*, double)
+void tick_body()
 {
-    // Heartbeat first: proves ticks arrive even when no title image is
-    // mapped yet (offline host, early boot).
+    const uint64_t base = g_game_base.load(std::memory_order_acquire);
+    if (!base)
+        return;
     static int s_ticks = 0;
     if (s_ticks < 3) {
         ++s_ticks;
@@ -155,42 +154,6 @@ void VISE_CALL on_tick(void*, double)
         snprintf(hb, sizeof(hb), "tick alive #%d", s_ticks);
         log_info(hb);
     }
-
-    if (!g_game) {
-        g_game = find_game_base();
-        if (!g_game) {
-            // Offline host or title not mapped yet; retry silently.
-            static bool s_wait_logged = false;
-            if (!s_wait_logged) {
-                s_wait_logged = true;
-                log_info("waiting for the title image");
-            }
-            return;
-        }
-        char buf[96];
-        snprintf(buf, sizeof(buf), "game image at 0x%llX",
-                 static_cast<unsigned long long>(reinterpret_cast<uint64_t>(g_game)));
-        log_info(buf);
-    }
-    const uint64_t base = reinterpret_cast<uint64_t>(g_game);
-    if (!g_build_checked) {
-        // Not readable yet while the image is still being mapped: retry
-        // next tick instead of standing down on a half-mapped image.
-        if (!readable64(base + kAutosaveTickRva, sizeof(kTickSig)))
-            return;
-        g_build_checked = true;
-        g_build_ok = std::memcmp(reinterpret_cast<void*>(base + kAutosaveTickRva), kTickSig,
-                                sizeof(kTickSig)) == 0;
-        if (!g_build_ok)
-            log_info("unsupported game build, standing down (1.0.2.1 only)");
-    }
-    if (!g_build_ok)
-        return;
-
-    // Edge-detected key press. Two detectors, because either alone is
-    // unreliable: the latch bit (& 1) can be consumed by other key
-    // pollers in the process, and a tap shorter than one tick is
-    // invisible to key-down sampling.
     static bool s_f5_down = false;
     static bool s_f6_down = false;
     if (key_pressed(g_config.save_vk, s_f5_down)) {
@@ -205,42 +168,125 @@ void VISE_CALL on_tick(void*, double)
     load_tick(base);
 }
 
+DWORD WINAPI worker(void*)
+{
+    // Let DllMain return and the loader lock clear before doing real work.
+    if (wait_or_stop(500))
+        return 0;
+    g_instance_mutex = CreateMutexW(nullptr, FALSE, L"Local\\quicksave-mod");
+    if (g_instance_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+        log_info("another quicksave instance is already loaded; standing down");
+        return 0;
+    }
+    log_info("standalone " QUICKSAVE_VERSION " loaded");
+    load_config();
+
+    bool wait_logged = false;
+    while (!g_stop.load(std::memory_order_relaxed)) {
+        uint64_t base = g_game_base.load(std::memory_order_acquire);
+        if (!base) {
+            if (!wait_logged) {
+                wait_logged = true;
+                log_info("waiting for the title image");
+            }
+            HMODULE game = find_game_base();
+            if (!game) {
+                wait_or_stop(kScanRetryMs);
+                continue;
+            }
+            base = reinterpret_cast<uint64_t>(game);
+            g_game_base.store(base, std::memory_order_release);
+            char buf[96];
+            snprintf(buf, sizeof(buf), "game image at 0x%llX",
+                     static_cast<unsigned long long>(base));
+            log_info(buf);
+        }
+        if (!readable64(base + kAutosaveTickRva, sizeof(kTickSig))) {
+            wait_or_stop(1000);
+            continue;
+        }
+        if (std::memcmp(reinterpret_cast<const void*>(base + kAutosaveTickRva), kTickSig,
+                        sizeof(kTickSig)) != 0) {
+            log_info("unsupported game build, standing down (1.0.2.1 only)");
+            break;
+        }
+        if (install_hooks(base))
+            break;
+        wait_or_stop(5000);
+    }
+    return 0;
+}
+
 } // namespace
+
+// Serialised entry for every hook: nested calls are dropped, and two hooks on
+// different threads never run the state machines at the same time.
+void on_game_tick()
+{
+    thread_local bool nested = false;
+    if (nested)
+        return;
+    bool expected = false;
+    if (!g_tick_running.compare_exchange_strong(expected, true, std::memory_order_acquire))
+        return;
+    // The script interpreter visits many threads per frame; the state
+    // machines only need a steady tick, not every visit.
+    static DWORD s_last_run = 0;
+    const DWORD now = GetTickCount();
+    if (s_last_run != 0 && now - s_last_run < 8) {
+        g_tick_running.store(false, std::memory_order_release);
+        return;
+    }
+    s_last_run = now;
+    nested = true;
+    tick_body();
+    nested = false;
+    g_tick_running.store(false, std::memory_order_release);
+}
+
+// Called from DllMain on process attach.
+void attach(HMODULE module)
+{
+    DisableThreadLibraryCalls(module);
+    g_stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_worker_thread = CreateThread(nullptr, 0, worker, nullptr, 0, nullptr);
+}
+
+// Called from DllMain on process detach.
+void detach()
+{
+    g_stop.store(true);
+    if (g_stop_event)
+        SetEvent(g_stop_event);
+}
+
+// Test/loader helper: stops the worker and reports whether the module can be
+// unloaded safely (1 = yes, 0 = no).
+int stop_and_check()
+{
+    detach();
+    if (g_worker_thread) {
+        if (WaitForSingleObject(g_worker_thread, 5000) != WAIT_OBJECT_0)
+            return 0;
+        CloseHandle(g_worker_thread);
+        g_worker_thread = nullptr;
+    }
+    close_log();
+    return hooks_installed() ? 0 : 1;
+}
 
 } // namespace quicksave
 
-VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
 {
-    const vise::Host api(host);
-    if (const auto st = api.check(); st != VISE_OK)
-        return st;
-    if (quicksave::g_host.get())
-        return VISE_ERR_ALREADY_REGISTERED;
-    if (!host->unregister_tick || !api.has_capability("script_tick"))
-        return VISE_ERR_NOT_SUPPORTED;
-    if (const auto st = vise::fill_info(info, "quicksave", QUICKSAVE_VERSION,
-                                       "quicksave contributors");
-        st != VISE_OK)
-        return st;
-    if (const auto st = api.register_tick(quicksave::on_tick, nullptr, &quicksave::g_tick);
-        st != VISE_OK)
-        return st;
-
-    quicksave::g_host = api;
-    quicksave::load_config();
-    quicksave::g_host.log(VISE_LOG_INFO, "quicksave loaded (F5 quick save, F6 quick load)");
-    quicksave::g_host.log(VISE_LOG_INFO,
-                          quicksave::g_host.has_capability("events")
-                              ? "events capability: yes (toasts enabled)"
-                              : "events capability: no (toasts log-only)");
-    return VISE_OK;
+    if (reason == DLL_PROCESS_ATTACH)
+        quicksave::attach(module);
+    else if (reason == DLL_PROCESS_DETACH)
+        quicksave::detach();
+    return TRUE;
 }
 
-VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
+extern "C" __declspec(dllexport) int __cdecl quicksave_stop()
 {
-    if (quicksave::g_host.get() != host)
-        return;
-    (void)quicksave::g_host.unregister_tick(quicksave::g_tick);
-    quicksave::g_host.log(VISE_LOG_INFO, "quicksave unloaded");
-    quicksave::g_host = vise::Host(nullptr);
+    return quicksave::stop_and_check();
 }

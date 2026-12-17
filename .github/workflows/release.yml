@@ -10,9 +10,6 @@ on:
 permissions:
   contents: write
 
-env:
-  VISE_SDK_URL: https://github.com/letilav0/VISE/releases/download/v0.5.0/VISE-Developer-SDK-0.5.0-windows-x64.zip
-
 jobs:
   build:
     runs-on: windows-latest
@@ -22,30 +19,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Download VISE Developer SDK
+      - name: Set version from tag
         run: |
-          curl.exe -L -o sdk.zip $env:VISE_SDK_URL
-          Expand-Archive sdk.zip -DestinationPath sdk
-          $root = Get-ChildItem sdk -Directory |
-            Where-Object { Test-Path (Join-Path $_.FullName 'include\vise.h') } |
-            Select-Object -First 1 -ExpandProperty FullName
-          if (-not $root) { throw 'VISE SDK layout not recognised' }
-          "VISE_SDK=$root" >> $env:GITHUB_ENV
-
-      - name: Set plugin version from tag
-        run: |
-          $v = '0.1.0-dev'
+          $v = '0.2.0-dev'
           if ($env:GITHUB_REF_TYPE -eq 'tag') { $v = $env:GITHUB_REF_NAME -replace '^v', '' }
           "QUICKSAVE_VERSION=$v" >> $env:GITHUB_ENV
 
       - name: Configure
-        run: cmake -S . -B build -A x64 "-DCMAKE_PREFIX_PATH=$env:VISE_SDK"
+        run: cmake -S . -B build -A x64 -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
 
       - name: Build
         run: cmake --build build --config Release --parallel
 
-      - name: Offline smoke test
-        run: '& "$env:VISE_SDK\bin\vise-sdk-host.exe" (Join-Path $PWD ''build\Release\quicksave.asi'')'
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Package
         if: startsWith(github.ref, 'refs/tags/v')
@@ -53,10 +40,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $dist = "dist/larp-quicksave-$env:GITHUB_REF_NAME-windows-x64"
           if (Test-Path dist) { Remove-Item -Recurse -Force dist }
-          New-Item -ItemType Directory -Force "$dist/plugins", "$dist/scripts" | Out-Null
-          Copy-Item build/Release/quicksave.asi "$dist/plugins/"
-          Copy-Item quicksave.ini "$dist/plugins/"
-          Copy-Item src/quicksave_hud.luau "$dist/scripts/"
+          New-Item -ItemType Directory -Force "$dist/mods" | Out-Null
+          Copy-Item build/Release/quicksave.dll "$dist/mods/"
+          Copy-Item quicksave.ini "$dist/mods/"
           Copy-Item README.md, LICENSE $dist/
           Compress-Archive -Path "$dist/*" -DestinationPath "$dist.zip"
 

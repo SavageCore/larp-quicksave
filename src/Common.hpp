@@ -1,12 +1,10 @@
-// Quicksave for VISE - shared declarations.
+// Quicksave - shared declarations.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Derived from GPL-3.0-or-later larp-family reverse-engineering and probe
 // work. Keep every user-visible change in the README next to these files.
 
 #pragma once
-
-#include <vise.hpp>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -18,13 +16,19 @@
 #include <atomic>
 #include <cstdint>
 
+// Plugin version: overridden by the release workflow from the git tag
+// (QUICKSAVE_VERSION); falls back to a dev version for local builds.
+#ifndef QUICKSAVE_VERSION
+#define QUICKSAVE_VERSION "0.2.0-dev"
+#endif
+
 namespace quicksave {
 
 // ---- Configuration (quicksave.ini beside the plugin; defaults when absent) ----
 struct Config {
-    int save_vk = VK_F5;           // quick-save key
-    int load_vk = VK_F6;           // quick-load key (F9 is the perf overlay)
-    DWORD quiet_ms = 10000;        // min gap between actions
+    int save_vk = VK_F5;             // quick-save key
+    int load_vk = VK_F6;             // quick-load key (F9 is the perf overlay)
+    DWORD quiet_ms = 10000;         // min gap between actions
     DWORD confirm_timeout_ms = 60000; // give up waiting for a save confirm
 };
 extern Config g_config;
@@ -70,15 +74,42 @@ inline constexpr uint64_t kHeaderReadRva = 0x28D3310;
 // list page normally drives).
 inline constexpr uint64_t kSaveMgrObjRva = 0x78CB6D8;
 inline constexpr uint64_t kSaveMgrUpdateRva = 0x289CB60;
+// Save-manager state machine (0x289A590) index. State 0 is idle; 0xE is the
+// autosave-tick handler that performs a save.
+inline constexpr uint64_t kSaveMgrStateRva = 0x78CCD78;
+inline constexpr uint32_t kSaveMgrStateAutosave = 0xE;
 
-// Host and title state shared by the modules.
-extern vise::Host g_host;
+// Direct save request: the body of the MISC::_REQUEST_SCRIPT_SAVE native and
+// its state polls, all guarded by the scripts' UI lock the native handlers
+// take (the HUD message path uses the same lock).
+inline constexpr uint64_t kScriptUiLockRva = 0xAAD44E0;
+inline constexpr uint64_t kLockAcquireRva = 0x4B40;
+inline constexpr uint64_t kLockReleaseRva = 0x4D9DAB0;
+inline constexpr uint64_t kScriptSaveRequestRva = 0x44817F0;
+inline constexpr uint64_t kIsSaveInProgressRva = 0x1580E80;
+inline constexpr uint64_t kIsAutosavePendingRva = 0x4482E20;
+inline constexpr uint64_t kIsAutosaveQueuedRva = 0x4482E30;
+
+// Title HUD message path: manager, record allocator, toast constructor,
+// string setter and post.
+inline constexpr uint64_t kHudManagerRva = 0x1390610;
+inline constexpr uint64_t kHudAllocateRva = 0x4F97130;
+inline constexpr uint64_t kHudCtorToastRva = 0x5A7A130;
+inline constexpr uint64_t kHudSetStringRva = 0xC1B970;
+inline constexpr uint64_t kHudPostRva = 0x1CA1CD0;
+
+// Title state shared by the modules.
+extern std::atomic<uint64_t> g_game_base; // mapped title image, 0 until found
 extern std::atomic<DWORD> g_last_poke; // GetTickCount wrap-safe: only differences used
 
-// Logging and toasts (toasts go through the Luau companion, log-only when
-// the host has no events capability).
+// Logging and native HUD toasts.
 void log_info(const char* text);
 void toast(const char* text);
+// Closes the log file (used before unloading the module in the smoke test).
+void close_log();
+
+// One tick of the mod, run from a hook on the game's script thread.
+void on_game_tick();
 
 // VirtualQuery-guarded title-memory access.
 bool readable64(uint64_t at, SIZE_T len, bool writable = false);

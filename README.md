@@ -1,14 +1,14 @@
-# Quicksave (VISE plugin): F5 quick save, F6 quick load
+# Quicksave: F5 quick save, F6 quick load
 
-`quicksave.asi` gives the title quick save and quick load keys. F5 saves the
+`quicksave.dll` gives the title quick save and quick load keys. F5 saves the
 current game into the current slot and F6 loads it back, both without opening
-the pause menu.
+the pause menu. It is a standalone native mod: copy it into the runner's
+`mods` folder. Messages appear as the title's own HUD toasts, and everything is
+written to `quicksave.log`.
 
-- F5 steers the title's own save. It prefers the game's script save request
-  (`MISC::_REQUEST_SCRIPT_SAVE`) and falls back to flipping the autosave-dirty
-  flag, so the engine performs its fully staged save on its own thread the
-  same way it does for its own autosaves. The plugin writes no save data
-  itself.
+- F5 steers the title's own save. It flips the autosave-dirty flag, so the
+  engine performs its fully staged save on its own thread the same way it does
+  for its own autosaves. The mod writes no save data itself.
 - F6 replays the pause-menu load action for the current slot. It shows the
   loading page, runs its pre-load step, starts the load, and drives the
   save/load manager update that the save-list page normally runs. That update
@@ -17,26 +17,21 @@ the pause menu.
 
 ## Install
 
-1. Install [VISE](https://github.com/letilav0/VISE/).
-2. Copy `quicksave.asi` to VISE's `plugins/` folder. It also loads as a plain
-   ASI in `mods/`-style loaders: it uses no VISE features beyond the tick
-   callback. Release zips already contain the `plugins/` and `scripts/`
-   folders, so extract them in place.
-3. Optional toasts: copy `quicksave_hud.luau` to VISE's `scripts/` folder
-   (needs `vise-luau`). F5/F6 outcomes then show as native toasts; without it
-   the plugin logs to `vise.log` only.
-4. Start the game. `vise.log` shows `quicksave loaded` and
-   `quicksave: game image at 0x...`, and pressing F5 in gameplay logs
-   `quicksave: poke (F5), waiting for confirm` followed by
-   `quicksave: Quick saved` once the engine takes the save.
+1. Copy `quicksave.dll` and `quicksave.ini` into the `mods` folder next to the
+   runner executable (`<runner>\mods\`, for example beside `vodka.exe`).
+2. Start the game through the runner as usual.
+3. Save and load outcomes appear as native HUD toasts; `mods\quicksave.log`
+   has the full details.
 
-On Linux, run VISE's Windows bundle under Proton/Wine (for example PengVIn's
-`run.sh`): `quicksave.asi` is a Windows x64 binary, not a native `.so`.
+To remove it, delete `quicksave.dll` from `mods`.
+
+Windows x64 only. On Linux, run the runner under Proton/Wine: the DLL is a
+Windows binary.
 
 ## Configuration
 
-`quicksave.ini` beside the plugin (in `plugins/`) is read at start; missing keys
-keep their defaults:
+`quicksave.ini` beside the DLL is read at start; missing keys keep their
+defaults:
 
 - `[keys] save` / `load`: virtual-key codes of the quick keys (`F5` / `F6` by
   default, or a number such as `0x74`).
@@ -45,6 +40,12 @@ keep their defaults:
   load.
 - `[timing] confirm_timeout_ms`: how long to wait for the engine to take a save
   (`60000`).
+
+## Log
+
+`quicksave.log` is written next to the DLL (in `mods\`). It records the version,
+the game image base, the hook install, save/load waits and the reason for any
+refusal. Toast text is logged there too, so the log is the full story.
 
 ## My other mods
 
@@ -55,49 +56,55 @@ keep their defaults:
 
 ## Build
 
-Needs Visual Studio 2022 (C++ workload), CMake ≥ 3.24, and the VISE Developer
-SDK (the `VISE-Offline-Luau-*-windows-x64` package):
+Needs Visual Studio 2022 (C++ workload) and CMake >= 3.24. No external SDK is
+needed:
 
 ```cmd
-set VISE_SDK=C:\SDK\VISE-Offline-Luau-<version>-windows-x64
 build.cmd
 ```
 
-This produces `build\Release\quicksave.asi` (`build\` is gitignored).
-Smoke-test it without the game using the offline host shipped with the SDK:
+or directly:
 
 ```cmd
-"%VISE_SDK%\bin\vise-sdk-host.exe" build\Release\quicksave.asi
+cmake -S . -B build -A x64
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
 ```
 
-`vise-sdk-host.exe` has no title image, so the plugin idles: init, quiet
-ticks, `waiting for the title image`, clean shutdown.
+This produces `build\Release\quicksave.dll`. The CTest smoke test loads the DLL
+without the game, checks that it starts and waits for the title image, and
+unloads it again.
 
 ## Releases
 
-Push a tag and CI builds, smoke-tests, and publishes the release:
+Push a tag and CI builds, tests and publishes the release:
 
 ```cmd
-git tag v0.1.0
-git push origin main v0.1.0
+git tag v0.2.0
+git push origin main v0.2.0
 ```
 
-That produces `larp-quicksave-v0.1.0-windows-x64.zip` (`quicksave.asi` + the HUD
-script + README + GPL text) on the GitHub release. The tag name becomes the
-version reported by the plugin; untagged builds report `0.1.0-dev`. The
-workflow pins the VISE Developer SDK download in `VISE_SDK_URL`, so bump it
-when moving SDKs.
+That produces `larp-quicksave-v0.2.0-windows-x64.zip` (the DLL, the ini, README
+and GPL text) on the GitHub release. The tag name becomes the version reported
+in the log; untagged builds report `0.2.0-dev`.
 
 ## Design notes
 
+- The mod is loaded from `mods` like any other DLL. A worker thread finds the
+  mapped title image by walking the virtual address space: first a mapped PE
+  with the 1.0.2.1 COFF timestamp and image size, then the build-specific
+  autosave tick signature for mappings with wiped headers. `GetModuleHandleW`
+  is only a fast path for hosts that map the title as a normal module.
+- The tick comes from a call site inside the script interpreter
+  (`script_tick`, `0x3DE2550`): the first unconditional `E8` at `0x3DE25C2`
+  (to `0x671590`) is redirected to a nearby thunk that runs the mod tick and
+  tail-jumps to the original callee. Hooking a call site deeper in the
+  function is independent of any entry hook another mod may install.
+  The call site and its target are byte-checked before patching.
 - The save poke target is the u8 at `image base + 0x78CCE1C`. The in-play
   guards read the same four flags the layer checks (`0x09848c01`,
   `0x0abbE2E0/0x0abbE2E1`, `0x07446278`, all zero) plus a non-null local
   player at `0x0ab56e38`.
-- The base comes from VISE's matched target image (`target_image`, ABI 1.2),
-  because larp-family runners map the title without a loader entry.
-  `GetModuleHandleW` and a throttled VAS scan (PE timestamp + image size, then
-  the tick signature) are fallbacks for older hosts.
 - F5 ops live in 16 slots of `0x7F0` bytes at `0x79F7858`, indexed by the
   current slot at `0x78CCE28`.
 - F6 uses the same slot, read from the save file name (`SARC00NN` at
@@ -105,10 +112,14 @@ when moving SDKs.
   `0x78CCE28`. It shows loading page `0xB16658E1`, starts the load with
   `0x28BBF90(slot)`, kicks the header read (`0x28D3310`), and calls the
   save/load manager update (`0x4289CB60`) until the pending flag clears.
+- Toasts are the title's own HUD messages: the mod takes the scripts' UI
+  lock, builds a type-11 record through the HUD manager, sets its text and
+  posts it. The call sequence follows VISE's game UI bridge (MIT); no VISE
+  code is copied and VISE need not be installed.
 
 ## License and credits
 
 GPL-3.0-or-later (see `LICENSE`). The mechanism descends from GPL-3.0-or-later
 larp-family reverse-engineering and probe work. Offsets, constants, and
-behavior notes credit that work, and the plugin itself is new code against the
-MIT-licensed VISE SDK.
+behavior notes credit that work. The native HUD toast sequence follows VISE's
+game UI bridge (MIT); no VISE code is copied.

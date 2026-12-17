@@ -1,4 +1,4 @@
-// Quicksave for VISE - F6 quick load by replaying the pause-menu load action.
+// Quicksave - F6 quick load by replaying the pause-menu load action.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -153,7 +153,8 @@ void load_press(uint64_t base)
         return;
     }
     const DWORD now = GetTickCount();
-    if (now - g_last_poke.load(std::memory_order_relaxed) < g_config.quiet_ms) {
+    const DWORD last = g_last_poke.load(std::memory_order_relaxed);
+    if (last != 0 && now - last < g_config.quiet_ms) {
         toast("Cooling down - try again shortly");
         return;
     }

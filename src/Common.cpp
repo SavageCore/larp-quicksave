@@ -1,5 +1,5 @@
-// Quicksave for VISE - shared helpers: host logging, toasts, guarded
-// title-memory access and the gameplay check.
+// Quicksave - shared helpers: logging, toasts, guarded title-memory access
+// and the gameplay check.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -9,36 +9,121 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <share.h>
 #include <string>
+
+#include "NativeToast.hpp"
 
 namespace quicksave {
 
-vise::Host g_host(nullptr);
+std::atomic<uint64_t> g_game_base{0};
 std::atomic<DWORD> g_last_poke{0};
 Config g_config;
 
-void log_info(const char* text)
+namespace {
+
+// The folder the plugin was loaded from.
+std::wstring module_dir()
 {
-    char buf[192];
-    snprintf(buf, sizeof(buf), "quicksave: %s", text);
-    // vise::Host::log takes a plain string (see the SDK minimal example).
-    g_host.log(VISE_LOG_INFO, buf);
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&module_dir), &self))
+        return {};
+    wchar_t path[MAX_PATH]{};
+    if (!GetModuleFileNameW(self, path, MAX_PATH))
+        return {};
+    std::wstring dir(path);
+    const size_t slash = dir.find_last_of(L"\\/");
+    if (slash == std::wstring::npos)
+        return {};
+    dir.resize(slash + 1);
+    return dir;
 }
 
-// Native toast via the Luau companion (quicksave_hud.luau): the host
-// bridges C++ host events to vise.events listeners. Degrades to log-only
-// when the events capability is absent (old hosts, offline smoke test).
+std::mutex g_log_mutex;
+FILE* g_log_file = nullptr;
+bool g_log_opened = false;
+
+void log_line(const char* line)
+{
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    if (!g_log_opened) {
+        g_log_opened = true;
+        const std::wstring path = module_dir() + L"quicksave.log";
+        g_log_file = _wfsopen(path.c_str(), L"a", _SH_DENYNO);
+    }
+    if (g_log_file) {
+        fputs(line, g_log_file);
+        fflush(g_log_file);
+    }
+    OutputDebugStringA(line);
+}
+
+char* trim(char* text)
+{
+    while (*text == ' ' || *text == '\t' || *text == '\r' || *text == '\n')
+        ++text;
+    char* end = text + strlen(text);
+    while (end > text && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' || end[-1] == '\n'))
+        --end;
+    *end = 0;
+    return text;
+}
+
+// "F5" (F1..F24) or a number such as 0x74, or 0 when unreadable.
+int parse_key(const char* value)
+{
+    if ((value[0] == 'F' || value[0] == 'f') && value[1]) {
+        char* end = nullptr;
+        const long n = strtol(value + 1, &end, 10);
+        if (end && *end == 0 && n >= 1 && n <= 24)
+            return VK_F1 + static_cast<int>(n) - 1;
+        return 0;
+    }
+    char* end = nullptr;
+    const unsigned long n = strtoul(value, &end, 0);
+    if (end && *end == 0 && n > 0 && n < 256)
+        return static_cast<int>(n);
+    return 0;
+}
+
+DWORD parse_ms(const char* value, DWORD fallback)
+{
+    char* end = nullptr;
+    const unsigned long n = strtoul(value, &end, 0);
+    if (end && *end == 0 && n > 0)
+        return static_cast<DWORD>(n);
+    return fallback;
+}
+
+} // namespace
+
+void log_info(const char* text)
+{
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    char line[320];
+    snprintf(line, sizeof(line), "[%02u:%02u:%02u] quicksave: %s\n", now.wHour, now.wMinute,
+             now.wSecond, text);
+    log_line(line);
+}
+
+// Toast through the title's own HUD message path; always log.
 void toast(const char* text)
 {
     log_info(text);
-    if (!g_host.has_capability("events")) {
-        log_info("toast skipped: no events capability");
-        return;
+    native_toast::show(text);
+}
+
+void close_log()
+{
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    if (g_log_file) {
+        fclose(g_log_file);
+        g_log_file = nullptr;
     }
-    char json[224];
-    snprintf(json, sizeof(json), "{\"text\":\"%s\"}", text);
-    if (g_host.emit_event("quicksave:toast", json) != VISE_OK)
-        log_info("toast skipped: event emit failed");
 }
 
 // VirtualQuery-guarded readability probe. writable additionally requires a
@@ -85,66 +170,6 @@ bool in_play(uint64_t base)
         return false;
     return read_u64(base + kLocalPlayerRva) != 0;
 }
-
-namespace {
-
-// The folder the plugin was loaded from.
-std::wstring module_dir()
-{
-    HMODULE self = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            reinterpret_cast<LPCWSTR>(&module_dir), &self))
-        return {};
-    wchar_t path[MAX_PATH]{};
-    if (!GetModuleFileNameW(self, path, MAX_PATH))
-        return {};
-    std::wstring dir(path);
-    const size_t slash = dir.find_last_of(L"\\/");
-    if (slash == std::wstring::npos)
-        return {};
-    dir.resize(slash + 1);
-    return dir;
-}
-
-char* trim(char* text)
-{
-    while (*text == ' ' || *text == '\t' || *text == '\r' || *text == '\n')
-        ++text;
-    char* end = text + strlen(text);
-    while (end > text && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' || end[-1] == '\n'))
-        --end;
-    *end = 0;
-    return text;
-}
-
-// "F5" (F1..F24) or a number such as 0x74, or 0 when unreadable.
-int parse_key(const char* value)
-{
-    if ((value[0] == 'F' || value[0] == 'f') && value[1]) {
-        char* end = nullptr;
-        const long n = strtol(value + 1, &end, 10);
-        if (end && *end == 0 && n >= 1 && n <= 24)
-            return VK_F1 + static_cast<int>(n) - 1;
-        return 0;
-    }
-    char* end = nullptr;
-    const unsigned long n = strtoul(value, &end, 0);
-    if (end && *end == 0 && n > 0 && n < 256)
-        return static_cast<int>(n);
-    return 0;
-}
-
-DWORD parse_ms(const char* value, DWORD fallback)
-{
-    char* end = nullptr;
-    const unsigned long n = strtoul(value, &end, 0);
-    if (end && *end == 0 && n > 0)
-        return static_cast<DWORD>(n);
-    return fallback;
-}
-
-} // namespace
 
 void load_config()
 {
