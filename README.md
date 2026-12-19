@@ -53,6 +53,8 @@ refusal. Toast text is logged there too, so the log is the full story.
   menu's Exit Game item and makes it quit the title to the desktop.
 - [GTA+ Unlock](https://github.com/SavageCore/larp-gta-plus-unlock): makes the
   title's local GTA+ membership checks report an active membership.
+- [RSG Account](https://github.com/SavageCore/larp-rsg-account): makes the
+  Rockstar Account Linking Reward report as owned.
 
 ## Build
 
