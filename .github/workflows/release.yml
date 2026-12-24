@@ -45,6 +45,9 @@ jobs:
           Copy-Item quicksave.ini "$dist/mods/"
           Copy-Item README.md, LICENSE $dist/
           Compress-Archive -Path "$dist/*" -DestinationPath "$dist.zip"
+          $zipName = "larp-quicksave-$env:GITHUB_REF_NAME-windows-x64.zip"
+          $hash = (Get-FileHash "$dist.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zipName" | Set-Content "$dist.zip.sha256" -Encoding ascii -NoNewline
 
       - name: Upload artifact
         if: startsWith(github.ref, 'refs/tags/v')
@@ -59,10 +62,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $zip = "dist/larp-quicksave-$env:GITHUB_REF_NAME-windows-x64.zip"
+          $sidecar = "$zip.sha256"
           $existing = gh release view "$env:GITHUB_REF_NAME" --json tagName 2>$null
           if ($existing) {
-            gh release upload "$env:GITHUB_REF_NAME" $zip --clobber
+            gh release upload "$env:GITHUB_REF_NAME" $zip $sidecar --clobber
             gh release edit "$env:GITHUB_REF_NAME" --title "larp-quicksave $env:GITHUB_REF_NAME" --notes-file .github/release-notes.md
           } else {
-            gh release create "$env:GITHUB_REF_NAME" $zip --title "larp-quicksave $env:GITHUB_REF_NAME" --notes-file .github/release-notes.md
+            gh release create "$env:GITHUB_REF_NAME" $zip $sidecar --title "larp-quicksave $env:GITHUB_REF_NAME" --notes-file .github/release-notes.md
           }
