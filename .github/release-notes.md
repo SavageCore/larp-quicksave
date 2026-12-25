@@ -1,5 +1,11 @@
 Standalone native mod that adds quick save and quick load keys to the supported build. F5 saves the current game into the current slot, F6 loads it back, both without opening the pause menu. Messages appear as the title's own HUD toasts and are also written to `quicksave.log`.
 
+## What's changed in v0.2.2
+
+- The instruction-cache flush and memory-protection restore when installing the
+  tick hook are now checked instead of ignored; a cleanup failure restores the
+  original call bytes instead of reporting the hook installed.
+
 ## Install
 
 1. Download the release zip below.
