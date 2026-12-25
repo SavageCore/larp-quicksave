@@ -102,7 +102,10 @@ bool build_thunk(uint8_t* thunk, uint64_t tick_fn, uint64_t target)
     if (rel < INT32_MIN || rel > INT32_MAX)
         return false;
     put32(p, static_cast<uint32_t>(rel));
-    FlushInstructionCache(GetCurrentProcess(), thunk, static_cast<SIZE_T>(p - thunk));
+    if (!FlushInstructionCache(GetCurrentProcess(), thunk, static_cast<SIZE_T>(p - thunk))) {
+        log_info("hook: cannot flush the thunk instruction cache");
+        return false;
+    }
     return true;
 }
 
@@ -157,9 +160,24 @@ bool hook_script_tick(uint64_t base)
         return false;
     }
     std::memcpy(g_site, patch, sizeof(patch));
-    FlushInstructionCache(GetCurrentProcess(), g_site, sizeof(patch));
+    const bool flushed = FlushInstructionCache(GetCurrentProcess(), g_site, sizeof(patch)) != 0;
     DWORD ignored = 0;
-    VirtualProtect(g_site, sizeof(patch), old, &ignored);
+    const bool restored = VirtualProtect(g_site, sizeof(patch), old, &ignored) != 0;
+    if (!flushed || !restored) {
+        // The patch bytes are in place but cleaning up after them failed.
+        // Put the original call back; if even that protection change
+        // fails, the (working) thunk is left in place and reported.
+        log_info("hook: cleanup after patching the call site failed; restoring original bytes");
+        DWORD now_old = 0;
+        if (VirtualProtect(g_site, sizeof(patch), PAGE_EXECUTE_READWRITE, &now_old)) {
+            std::memcpy(g_site, g_original, sizeof(g_original));
+            FlushInstructionCache(GetCurrentProcess(), g_site, sizeof(g_original));
+            DWORD ignored2 = 0;
+            VirtualProtect(g_site, sizeof(patch), old, &ignored2);
+            return false;
+        }
+        log_info("hook: original bytes could not be restored; patched thunk left in place");
+    }
     return true;
 }
 
