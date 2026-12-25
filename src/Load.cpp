@@ -1,4 +1,4 @@
-// Quicksave - F6 quick load by replaying the pause-menu load action.
+// Quicksave - quick load by replaying the pause-menu load action.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 //

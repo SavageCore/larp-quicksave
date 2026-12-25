@@ -27,7 +27,7 @@ namespace quicksave {
 // ---- Configuration (quicksave.ini beside the plugin; defaults when absent) ----
 struct Config {
     int save_vk = VK_F5;             // quick-save key
-    int load_vk = VK_F6;             // quick-load key (F9 is the perf overlay)
+    int load_vk = VK_F6;             // quick-load key (the runners' own live keys are F7-F12, clear of these)
     DWORD quiet_ms = 10000;         // min gap between actions
     DWORD confirm_timeout_ms = 60000; // give up waiting for a save confirm
 };
@@ -121,11 +121,11 @@ uint64_t read_u64(uint64_t at);
 // missing local player).
 bool in_play(uint64_t base);
 
-// F5 save path: steer the title's own save and watch it land.
+// Save path: steer the title's own save and watch it land.
 void save_press(uint64_t base);
 void save_tick(uint64_t base);
 
-// F6 load path: replay the pause-menu load action and drive it.
+// Load path: replay the pause-menu load action and drive it.
 void load_press(uint64_t base);
 void load_tick(uint64_t base);
 

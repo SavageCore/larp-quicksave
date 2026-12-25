@@ -1,4 +1,4 @@
-// Quicksave - F5 quick save through the title's own script save request.
+// Quicksave - quick save through the title's own script save request.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -125,7 +125,7 @@ void save_press(uint64_t base)
 
     log_info("script save refused, falling back to the autosave flag");
     poke_autosave_flag(base, now);
-    log_info("poke (F5), waiting for confirm");
+    log_info("poke (save key), waiting for confirm");
     toast("Saving...");
 }
 

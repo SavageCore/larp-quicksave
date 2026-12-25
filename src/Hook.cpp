@@ -66,6 +66,19 @@ uint8_t* alloc_near(uint64_t target, size_t size)
     return nullptr;
 }
 
+// The shared tick-thunk shape (this mod's and larp-exit-game's are
+// identical): register saves, mov rax, tick; call rax, restores, jmp rel32.
+bool looks_like_tick_thunk(uint64_t at)
+{
+    if (!readable64(at, 37))
+        return false;
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(at);
+    static constexpr uint8_t kPrefix[12] = {
+        0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x48, 0x83, 0xEC, 0x08, 0x48, 0xB8};
+    return std::memcmp(p, kPrefix, sizeof(kPrefix)) == 0 && p[20] == 0xFF && p[21] == 0xD0 &&
+           p[32] == 0xE9;
+}
+
 // Runs in place of the patched call: save the volatile argument registers,
 // run the mod tick, restore them and tail-jump to the original callee.
 bool build_thunk(uint8_t* thunk, uint64_t tick_fn, uint64_t target)
@@ -104,9 +117,18 @@ bool hook_script_tick(uint64_t base)
     int32_t original_rel = 0;
     std::memcpy(&original_rel, g_site + 1, sizeof(original_rel));
     const uint64_t to = reinterpret_cast<uint64_t>(g_site + 5) + static_cast<int64_t>(original_rel);
+    uint64_t jump_to = target;
     if (to != target) {
-        log_info("hook: script tick call target changed");
-        return false;
+        // larp-exit-game hooks this same call site for its save-on-quit
+        // tick. Whichever mod loads second chains onto the first mod's
+        // thunk (recognised by shape): ours runs, then theirs, then the
+        // original callee, so both ticks run regardless of load order.
+        if (!looks_like_tick_thunk(to)) {
+            log_info("hook: script tick call target changed");
+            return false;
+        }
+        log_info("hook: chaining onto the existing tick thunk");
+        jump_to = to;
     }
     std::memcpy(g_original, g_site, sizeof(g_original));
 
@@ -115,7 +137,7 @@ bool hook_script_tick(uint64_t base)
         log_info("hook: no thunk page within 2 GiB of the script tick");
         return false;
     }
-    if (!build_thunk(g_thunk, reinterpret_cast<uint64_t>(&on_game_tick), target)) {
+    if (!build_thunk(g_thunk, reinterpret_cast<uint64_t>(&on_game_tick), jump_to)) {
         log_info("hook: script tick thunk target out of range");
         return false;
     }

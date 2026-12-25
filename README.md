@@ -2,14 +2,16 @@
 
 `quicksave.dll` gives the title quick save and quick load keys. F5 saves the
 current game into the current slot and F6 loads it back, both without opening
-the pause menu. It is a standalone native mod: copy it into the runner's
-`mods` folder. Messages appear as the title's own HUD toasts, and everything is
+the pause menu. (The runners' own live keys sit clear of these: F7 first
+person, F8 auto-center, F9 figures, F10 settings, F11 on-foot mode, F12 cursor
+unlock.) It is a standalone native mod: copy it into the runner's `mods`
+folder. Messages appear as the title's own HUD toasts, and everything is
 written to `quicksave.log`.
 
-- F5 steers the title's own save. It flips the autosave-dirty flag, so the
+- The save key steers the title's own save. It flips the autosave-dirty flag, so the
   engine performs its fully staged save on its own thread the same way it does
   for its own autosaves. The mod writes no save data itself.
-- F6 replays the pause-menu load action for the current slot. It shows the
+- The load key replays the pause-menu load action for the current slot. It shows the
   loading page, runs its pre-load step, starts the load, and drives the
   save/load manager update that the save-list page normally runs. That update
   consumes the queued op, reads the save and applies it. Without the manager
@@ -102,14 +104,17 @@ in the log; untagged builds report `0.2.0-dev`.
   (to `0x671590`) is redirected to a nearby thunk that runs the mod tick and
   tail-jumps to the original callee. Hooking a call site deeper in the
   function is independent of any entry hook another mod may install.
-  The call site and its target are byte-checked before patching.
+  The call site and its target are byte-checked before patching. Exit Game
+  hooks this same call site for its save-on-quit tick; whichever mod loads
+  second recognises the other's thunk shape and chains onto it, so both
+  ticks run regardless of load order.
 - The save poke target is the u8 at `image base + 0x78CCE1C`. The in-play
   guards read the same four flags the layer checks (`0x09848c01`,
   `0x0abbE2E0/0x0abbE2E1`, `0x07446278`, all zero) plus a non-null local
   player at `0x0ab56e38`.
-- F5 ops live in 16 slots of `0x7F0` bytes at `0x79F7858`, indexed by the
+- Save ops live in 16 slots of `0x7F0` bytes at `0x79F7858`, indexed by the
   current slot at `0x78CCE28`.
-- F6 uses the same slot, read from the save file name (`SARC00NN` at
+- Load uses the same slot, read from the save file name (`SARC00NN` at
   `0x78B4880`), then the pause-menu selection (`0x78CB760`), then
   `0x78CCE28`. It shows loading page `0xB16658E1`, starts the load with
   `0x28BBF90(slot)`, kicks the header read (`0x28D3310`), and calls the

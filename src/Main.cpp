@@ -1,11 +1,11 @@
-// Quicksave - standalone native mod: F5 quick save, F6 quick load.
+// Quicksave - standalone native mod: quick save and quick load keys.
 //
 // Loaded from the runner's mods folder as an ordinary DLL. A worker finds the
 // title image, checks the build signature and installs the tick hooks.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Derived from GPL-3.0-or-later larp-family reverse-engineering and probe
-// work. F5 steers the title's own save (autosave dirty flag); F6 replays the
+// work. The save key steers the title's own save (autosave dirty flag); the load key replays the
 // pause-menu load action for the current slot.
 // Keep every user-visible change in the README next to these files.
 
@@ -96,12 +96,20 @@ HMODULE scan_game_image()
                     return nullptr;
                 if (std::memcmp(base + i, kTickSig, sizeof(kTickSig)) != 0)
                     continue;
-                // The signature sits at base+tick RVA; reject hits that
-                // cannot be a plausible image base (64 KiB aligned).
-                if (i < kAutosaveTickRva)
+                // The signature sits at image base + tick RVA, in whatever
+                // region it fell (a region-relative offset says nothing
+                // about the RVA). The implied base must be the base of its
+                // allocation — the title image is one mapping, which also
+                // covers the runner-generated program whose image is a
+                // little larger than the original (pass 1 then misses).
+                const uint8_t* const va = base + i;
+                if (va < reinterpret_cast<const uint8_t*>(kAutosaveTickRva))
                     continue;
-                const uint8_t* const candidate = base + i - kAutosaveTickRva;
+                const uint8_t* const candidate = va - kAutosaveTickRva;
                 if ((reinterpret_cast<uintptr_t>(candidate) & 0xFFFF) != 0)
+                    continue;
+                MEMORY_BASIC_INFORMATION at{};
+                if (VirtualQuery(candidate, &at, sizeof(at)) == 0 || at.AllocationBase != candidate)
                     continue;
                 return reinterpret_cast<HMODULE>(const_cast<uint8_t*>(candidate));
             }
@@ -157,11 +165,15 @@ void tick_body()
     static bool s_f5_down = false;
     static bool s_f6_down = false;
     if (key_pressed(g_config.save_vk, s_f5_down)) {
-        log_info("F5 pressed");
+        char buf[48];
+        snprintf(buf, sizeof(buf), "save key pressed (VK 0x%02X)", g_config.save_vk);
+        log_info(buf);
         save_press(base);
     }
     if (key_pressed(g_config.load_vk, s_f6_down)) {
-        log_info("F6 pressed");
+        char buf[48];
+        snprintf(buf, sizeof(buf), "load key pressed (VK 0x%02X)", g_config.load_vk);
+        log_info(buf);
         load_press(base);
     }
     save_tick(base);
